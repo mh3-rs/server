@@ -53,6 +53,11 @@ Guildmaster's notice) are yours to write.
 Logs: the `RUST_LOG` environment variable, `info,sqlx=warn` by default. They are anonymous: IDs, never a player's name or
 address (the server's own `external_address` and the IP it resolves to are logged); never a secret.
 
+Every Nintendo login of a console leaves an `INFO` line with its action and its disc, `NAS action="login"
+gamecd="RMHP"` (two lines per connection, three the first time), nothing that names the console. A console that
+connected has these lines; one that left none never reached the server, which is what an unpatched game does (the
+game's error 20110: it reached Nintendo's own login instead).
+
 Without `external_address` or `domain` the server runs but refuses every console ("not configured").
 
 **A dynamic IP.** `external_address` is an IPv4 address or a domain, so a dynamic DNS name works when your connection's
@@ -135,7 +140,7 @@ docker run --rm mh3rs/server check <domain>
 It resolves the names of the patch (the first four must point to the same address; `mh3uswii.b` and `.c` may
 point at a second one), then asks the Nintendo login on port 80 (`POST /ac`), sends a healthcheck to 8200, 8201 and
 8202 (a frame of the game's protocol that only the server answers, before any player's session: nothing in the log
-above `debug`) and to 27901 (NAT negotiation, answered to anyone), and the availability check on 27900. One line each:
+above `debug`; the Nintendo login it posts has no `gamecd`, so it isn't one of the login lines) and to 27901 (NAT negotiation, answered to anyone), and the availability check on 27900. One line each:
 `ok`, or `FAIL` with what to forward. It exits 1 if any fails, and during a maintenance (only OPN listens). A server
 older than the check, which doesn't know the healthcheck, passes on 8200–8202 with "older server" (the port is
 reached) and fails on 27901. The server reads the healthcheck during the quarter second before its own first frame:

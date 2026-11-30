@@ -32,6 +32,13 @@ data model: the wiki of `mh3-rs/docs`.
 - A test must not prove that something happened by reading the log through a thread-local subscriber (`Log`): it lost
   every event in 5 of 8 runs when other tests ran in parallel. Observe the effect (a task of the test's own on
   `Running::tasks()`, a frame, the world) and keep the log for what can't be seen otherwise.
+  What can only be seen in the log (the Nintendo login's `INFO` line) is tested by running the real binary:
+  `crates/server/tests/login_log.rs` writes a `mh3sp.toml` in a temp dir with every port free (the config refuses port
+  0), removes `RUST_LOG`, reads the child's output on a thread and kills it on drop.
+- A new log line on a path `mh3sp check` also takes (the login on port 80, the healthcheck frames) is checked against
+  it: the check's own traffic is not a console's, and a line it provoked on every cron run would make an empty log
+  impossible (found by the review of mh3-rs/server#88: the check's bare `login` has no `gamecd`, a console's always has).
+  A client's text in a log line goes through `?` after a cut (`nas.rs`'s `shown`): quoted and escaped, never `%`.
 - `mh3sp check <domain>` is for a machine outside the server's network: from inside, a split-horizon DNS or the
   router's loopback gives answers a console would never see (the homelab resolves `pband.ch` to `192.168.1.50`).
 - `mh3sp check` gets a real answer from each game port (the healthcheck: `wire::healthcheck` for the PAT roles, NatNeg

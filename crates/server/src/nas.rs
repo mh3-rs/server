@@ -23,7 +23,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 use crate::Shared;
 use crate::accounts::{hmac, random_id};
@@ -74,7 +74,13 @@ async fn ac(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
             .map(|(_, v)| v.as_slice())
     };
     let action = field("action").unwrap_or_default();
-    debug!(action = %String::from_utf8_lossy(action), "NAS");
+    // The operator's proof that a console reached the server (an empty log must mean it didn't): the action and the
+    // disc, nothing that names the console. Every console sends its `gamecd`; a form without one (`mh3sp check`'s own
+    // login, a scanner) is not a console and stays at debug, so the operator's check leaves the log as it was.
+    match field("gamecd").unwrap_or_default() {
+        b"" => debug!(action = ?shown(action), "NAS"),
+        gamecd => info!(action = ?shown(action), gamecd = ?shown(gamecd), "NAS"),
+    }
     let reply = match action {
         b"acctcreate" => {
             let user_id = user_id();
@@ -103,13 +109,17 @@ async fn ac(State(shared): State<Arc<Shared>>, body: Bytes) -> Response {
             wire::nas::encode(&[("returncd", b"007"), ("servicetoken", token.as_bytes())])
         }
         _ => {
-            // A client's bytes: escaped and cut, so a log line can't be forged or flooded.
-            let action = String::from_utf8_lossy(&action[..action.len().min(32)]);
-            warn!(action = %action.escape_debug(), "NAS: refused, an unknown action");
+            warn!(action = ?shown(action), "NAS: refused, an unknown action");
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
     ([(header::CONTENT_TYPE, "text/plain")], reply).into_response()
+}
+
+/// A client's bytes for a log line, cut to 32 so it can't be flooded. Logged with `?`: quoted and escaped, so a line
+/// can't be forged and text that looks like another field stays inside its quotes.
+fn shown(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.len().min(32)]).into_owned()
 }
 
 /// A NAS user id: 13 random digits (D7; the bias of the modulo is under 10⁻⁶).

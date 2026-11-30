@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.2] - 2026-11-30
+
+### Fixes
+
+- **login**: Error 20110 is explained, and a console's login leaves an INFO line
+
 ## [0.2.1] - 2026-11-27
 
 ### Build and CI

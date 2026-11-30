@@ -17,8 +17,14 @@
 <h2>Logging in (the Nintendo login)</h2>
 <table>
   <tr><th>Code</th><th>What happened</th><th>What to try</th></tr>
-  <tr><td>20100</td><td>The login couldn't reach the server (no connection, a missing or wrong patch, the server down).
-    Seen.</td><td>Check the patch (this server's, your disc's) and the Internet connection</td></tr>
+  <tr><td>20100</td><td>The login got no answer (no connection, a wrong or old patch, the server down). Seen.</td>
+    <td>Check the patch (this server's, your disc's) and the Internet connection. An unpatched game gives 20110
+    instead</td></tr>
+  <tr><td>20110</td><td>Nintendo's own login answered, saying the game's online service has ended: the game isn't
+    running this server's patch. Likely.</td>
+    <td>Check how you patched. Riivolution: the server's option is checked before Launch. USB loader with the Gecko
+    file: Ocarina is on for the game, and <code>codes/RMHP08.gct</code> (<code>RMHE08.gct</code> for the US disc) is
+    on the SD card. <code>wit</code> image: start the patched image, not the original</td></tr>
   <tr><td>23xxx</td><td>The login answered with a web error (23404: not found, 23500: a server error). Seen.</td>
     <td>Tell the operator, with the number</td></tr>
   <tr><td>20101</td><td>The login's answer couldn't be read. Likely.</td><td>Tell the operator</td></tr>
