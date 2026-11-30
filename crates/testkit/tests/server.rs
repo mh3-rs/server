@@ -821,6 +821,12 @@ async fn the_patch_downloads_from_the_public_port() {
         errors.contains("<td>11669</td>") && errors.contains("Test Server"),
         "{errors}"
     );
+    // An unpatched game reaches Nintendo's own login, which answers 20110 (not 20100: nothing answered).
+    assert!(errors.contains("<td>20110</td>"), "{errors}");
+    assert!(
+        page.contains("error 20110"),
+        "the guide names 20110 for the Gecko route: {page}"
+    );
     let written = dir.path().join("patch");
     server::patch::write(&written, DOMAIN, &config.tls_dir).unwrap();
     let paths: Vec<&str> = page
