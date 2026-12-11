@@ -1,14 +1,14 @@
 #!/bin/sh
 # Run exactly what CI runs (.woodpecker/ci.yaml calls this script, a step per part).
-# Usage: scripts/ci.sh [lint | test]        native, fast: one part, or both with no argument
-#        scripts/ci.sh --docker [lint | test]  inside the CI image, for exact parity
+# Usage: scripts/ci.sh [audit | lint | test]        native, fast: one part, or all three with no argument
+#        scripts/ci.sh --docker [audit | lint | test]  inside the CI image, for exact parity
 #        scripts/ci.sh --woodpecker         the checks' pipeline (ci.yaml) through woodpecker-cli
 set -eu
 cd "$(dirname "$0")/.."
 
 if [ "${1:-}" = "--docker" ]; then
   shift
-  image=$(sed -n 's/^ *image: *\(rust:.*\)/\1/p' .woodpecker/ci.yaml | head -1)
+  image=$(sed -n 's/^ *image: *\(git.pband.ch\/pascal\/ci:.*\)/\1/p' .woodpecker/ci.yaml | head -1)
   exec docker run --rm -v "$PWD":/src -w /src -v mh3sp-rs-ci-target:/target \
     -e CARGO_TARGET_DIR=/target "$image" scripts/ci.sh "$@"
 fi
@@ -19,16 +19,18 @@ if [ "${1:-}" = "--woodpecker" ]; then
   exec woodpecker-cli exec --backend-engine docker --local --repo-path "$PWD" .woodpecker/ci.yaml
 fi
 
-# The format, the lints as errors and the audit.
+# Known vulnerabilities, licenses, sources (deny.toml): first in CI, and every other step waits for it.
+run_audit() {
+  command -v cargo-deny >/dev/null || { echo 'cargo-deny missing: cargo install cargo-deny --locked' >&2; exit 1; }
+  cargo deny check
+}
+
+# The format and the lints as errors.
 run_lint() {
-  rustup component add rustfmt clippy >/dev/null 2>&1
   cargo fmt --all --check
   cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
   # The server as shipped (no features): what the `prometheus` feature gates must leave it clean.
   cargo clippy -p server --all-targets --locked -- -D warnings
-  # Known vulnerabilities, licenses, sources (deny.toml).
-  command -v cargo-deny >/dev/null || { echo 'cargo-deny missing: cargo install cargo-deny --locked' >&2; exit 1; }
-  cargo deny check
 }
 
 run_tests() {
@@ -62,14 +64,16 @@ run_tests() {
 
 # One call per line, never `lint && test`: `set -e` is off on the left of `&&`, which would hide a failing lint.
 case "${1:-}" in
+audit) run_audit ;;
 lint) run_lint ;;
 test) run_tests ;;
 "")
+  run_audit
   run_lint
   run_tests
   ;;
 *)
-  echo "usage: scripts/ci.sh [--docker] [lint | test] | --woodpecker" >&2
+  echo "usage: scripts/ci.sh [--docker] [audit | lint | test] | --woodpecker" >&2
   exit 2
   ;;
 esac
