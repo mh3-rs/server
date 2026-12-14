@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3] - 2026-12-14
+
+### Fixes
+
+- **deps**: Serde_json 1.0.157 for RUSTSEC-2026-0649, 0650 and 0659
+- The first outside player can play: upgraded armour, every language, kinder line checks, the disc's id in the log
+
 ## [0.2.2] - 2026-11-30
 
 ### Fixes

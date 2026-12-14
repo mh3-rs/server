@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # mh3sp server image. Configuration: /opt/mh3sp/mh3sp.toml, every key with a default (deploy/README.md,
 # crates/server/src/config.rs). The SQLite database lives in the /opt/mh3sp/data volume (mount it to keep it).
-FROM rust:1.98.0-bookworm AS build
+FROM rust:1.100.1-bookworm AS build
 WORKDIR /src
 COPY . .
 # FEATURES=prometheus builds the `…-prometheus` image (`/metrics/prometheus`).

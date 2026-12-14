@@ -16,6 +16,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
@@ -70,6 +71,10 @@ pub struct Config {
     /// The name of the commands' socket (`control.rs`; no key, no environment variable: the commands find it by its
     /// name alone): the tests run several servers side by side, each on its own.
     pub control: String,
+    /// How often a line check is sent, and how long a console may send nothing at all (not even an answer to one)
+    /// before it is dropped (`net.rs`; not keys of the file: the tests shorten both).
+    pub line_check_every: Duration,
+    pub line_check_silence: Duration,
     /// Maintenance mode (`mh3sp maintenance "<message>"`, not an environment variable): OPN only, every console
     /// refused with this message, no database.
     pub maintenance: Option<String>,
@@ -190,6 +195,8 @@ impl Config {
             rate_limits: true,
             loopback_exempt: true,
             control: crate::control::NAME.to_owned(),
+            line_check_every: LINE_CHECK_EVERY,
+            line_check_silence: LINE_CHECK_SILENCE,
             maintenance: None,
             test_roots: None,
         })
@@ -256,6 +263,15 @@ impl External {
         }
     }
 }
+
+/// A line check goes out this often, and a console that has sent nothing at all for the silence is dropped. The
+/// console resets its own 90 s timeout on the server with any byte it receives (`PatInterface::move`, mhtri-decomp), so
+/// every 10 s keeps it fed up to a fast-forward of about 9x, where MH3SP's 30 s kept 3x. And a console that answers
+/// late, or stalls for a few seconds, is not dropped: it answered line checks 13 to 15 s late before its two drops of
+/// 2026-12-08, which MH3SP's rule (one answer missing at the next tick, 30 s later) took for gone. 60 s of nothing at all
+/// stays under the 90 s the console itself waits for the server.
+pub const LINE_CHECK_EVERY: Duration = Duration::from_secs(10);
+pub const LINE_CHECK_SILENCE: Duration = Duration::from_secs(60);
 
 /// The texts' defaults: a sentence each, the operator's to replace.
 pub const NAME: &str = "Monster Hunter Tri";

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO hunter_equipment (hunter_id, slot, kind, item, level_or_slots, colour_or_points, skill_1, skill_2,\n                   skill_3)\n               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)\n               ON CONFLICT (hunter_id, slot) DO UPDATE SET kind = excluded.kind, item = excluded.item,\n                   level_or_slots = excluded.level_or_slots, colour_or_points = excluded.colour_or_points, skill_1 = excluded.skill_1,\n                   skill_2 = excluded.skill_2, skill_3 = excluded.skill_3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 9
+    },
+    "nullable": []
+  },
+  "hash": "6c200c49d8800659d37a0584c9ea8425c98f7cc75234b21c9a6ee7ec318fe5d2"
+}

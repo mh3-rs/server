@@ -56,3 +56,10 @@ data model: the wiki of `mh3-rs/docs`.
 - A limit set around a library's call (the lookup's 8 s in `address.rs`) is set after reading the library's own timeouts:
   hickory's recursor asks one nameserver at a time and gives each 5 s, which made the first limit, 3 s, fail the whole
   lookup whenever the first nameserver tried was dead.
+- The tests' `config()` sets the line checks an hour apart, so no frame of a test is ever a `ReqLineCheck`; a test of the
+  line check shortens `line_check_every` and `line_check_silence` (`quick_line_checks` in `crates/testkit/tests/server.rs`),
+  and `expect` there answers a line check and goes on, as a console does.
+- A test of `testkit` run on its own, outside `scripts/ci.sh`, needs `CONTENT_DIR` (the script clones MH3SP at `f53b06c`
+  into `target/mh3sp-f53b06c`, and exports it): without it the content tests panic at `config()`. Pass the test's flags
+  before `--` (`cargo test -p testkit --test server --locked -- <name>`): after it, they reach the test binary.
+- `hex` is a regular dependency (`patch.rs`): a game id or a block shown in a log goes through `hex::encode`, not a helper.

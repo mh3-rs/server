@@ -59,6 +59,9 @@ pub struct Opn {
     region: Option<Region>,
     /// A disc problem found before `AnsConnection`.
     disc: Option<Refusal>,
+    /// The game id the console's memory held when it wasn't a disc we know, in hex: what the refusal's log line says,
+    /// since the id is all we can tell about a disc we refuse.
+    unknown_game_id: Option<String>,
     refusal: Option<Refusal>,
     language: Language,
     /// Loaded at the first request, so every chunk comes from the same version.
@@ -76,6 +79,7 @@ impl Opn {
             stage: Stage::GameId,
             region: None,
             disc: None,
+            unknown_game_id: None,
             refusal: None,
             language: Language::default(),
             terms: None,
@@ -102,6 +106,9 @@ impl Opn {
                     }
                     None => {
                         self.disc = Some(Refusal::UnsupportedDisc);
+                        // Only the 6 bytes asked for: a client's answer is as long as it likes, and a log line isn't.
+                        let id = &ans.memory[..ans.memory.len().min(GAME_ID.1 as usize)];
+                        self.unknown_game_id = Some(hex::encode(id));
                         self.connection()
                     }
                 }
@@ -122,7 +129,12 @@ impl Opn {
                 self.refusal = self.refusal(shared, &ans.data).await?;
                 let status = match self.refusal {
                     Some(reason) => {
-                        warn!(?reason, region = ?self.region, "login refused");
+                        warn!(
+                            ?reason,
+                            region = ?self.region,
+                            game_id = self.unknown_game_id.as_deref(),
+                            "login refused"
+                        );
                         self.stage = Stage::Refused;
                         LOGIN_REFUSED
                     }

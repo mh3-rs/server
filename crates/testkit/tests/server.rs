@@ -98,6 +98,9 @@ fn config() -> (Config, tempfile::TempDir) {
         // Replays send faster than any console: `a_chat_flood_is_cut_to_its_rate` turns them on.
         rate_limits: false,
         loopback_exempt: true,
+        // No line check in the middle of a test's frames (a test that wants them shortens both).
+        line_check_every: Duration::from_secs(3600),
+        line_check_silence: Duration::from_secs(7200),
         maintenance: None,
         test_roots: None,
     };
@@ -135,9 +138,15 @@ async fn http_bytes(addr: SocketAddr, path: &str) -> (String, Vec<u8>) {
 
 /// The next frame, which must be a `P`.
 async fn expect<P: Packet>(console: &mut Console) -> P {
-    match console.recv(Duration::from_secs(5)).await.unwrap() {
-        Received::Frame(f) if f.id == P::ID => P::decode(&f.payload).unwrap(),
-        other => panic!("expected {}, got {other:?}", P::ID),
+    loop {
+        match console.recv(Duration::from_secs(5)).await.unwrap() {
+            Received::Frame(f) if f.id == P::ID => return P::decode(&f.payload).unwrap(),
+            // A console answers a line check whatever it is doing (the tests that shorten them need it).
+            Received::Frame(f) if f.id == ReqLineCheck::ID => {
+                send(console, f.seq, AnsLineCheck {}).await;
+            }
+            other => panic!("expected {}, got {other:?}", P::ID),
+        }
     }
 }
 
@@ -2962,6 +2971,181 @@ async fn world_servers_keep_to_their_hr_limits() {
     running.stop().await;
 }
 
+/// What a console does on its connection for `ms` milliseconds: answers the server's line checks when `answer` is
+/// set, sends a `ReqServerTime` every 200 ms when `busy`, and says whether the connection was closed meanwhile (and
+/// when) and how many line checks it saw.
+async fn live_for(
+    c: &mut Console,
+    ms: u64,
+    answer: bool,
+    busy: bool,
+) -> (Option<std::time::Duration>, u32) {
+    let start = std::time::Instant::now();
+    let (mut checks, mut next_ping) = (0, 0);
+    while start.elapsed() < Duration::from_millis(ms) {
+        if busy && start.elapsed() >= Duration::from_millis(next_ping) {
+            next_ping += 200;
+            send(c, 7, ReqServerTime { country: 0 }).await;
+        }
+        match c.recv(Duration::from_millis(20)).await.unwrap() {
+            Received::Frame(f) if f.id == ReqLineCheck::ID => {
+                checks += 1;
+                if answer {
+                    send(c, f.seq, AnsLineCheck {}).await;
+                }
+            }
+            Received::Closed => return (Some(start.elapsed()), checks),
+            _ => {}
+        }
+    }
+    (None, checks)
+}
+
+/// A config where a line check goes out every 100 ms, and `silence_ms` of nothing received drops a console.
+fn quick_line_checks(silence_ms: u64) -> (Config, tempfile::TempDir) {
+    let (mut config, dir) = config();
+    config.line_check_every = Duration::from_millis(100);
+    config.line_check_silence = Duration::from_millis(silence_ms);
+    (config, dir)
+}
+
+/// Tier 3 (mh3-rs/server#93): a console that answers its line checks stays, well past the silence that would drop it,
+/// and is sent them at the set interval.
+#[tokio::test]
+async fn a_console_answering_line_checks_stays() {
+    let (config, _db) = quick_line_checks(600);
+    let running = server::start(&config).await.unwrap();
+    let mut c = enter_world(&running).await;
+    let (closed, checks) = live_for(&mut c, 2000, true, false).await;
+    assert_eq!(closed, None, "dropped while answering");
+    // Every 100 ms for 2 s: 19 or so, with room for a loaded runner.
+    assert!((8..=21).contains(&checks), "{checks} line checks in 2 s");
+    send(&mut c, 8, ReqServerTime { country: 0 }).await;
+    expect::<AnsServerTime>(&mut c).await;
+    running.stop().await;
+}
+
+/// Tier 3 (mh3-rs/server#93): a console that never answers a line check but keeps sending requests is alive: any frame
+/// counts, as any byte does for the console. Before, its first unanswered line check cost it the connection.
+#[tokio::test]
+async fn a_busy_console_not_answering_line_checks_stays() {
+    let (config, _db) = quick_line_checks(600);
+    let running = server::start(&config).await.unwrap();
+    let mut c = enter_world(&running).await;
+    let (closed, checks) = live_for(&mut c, 2000, false, true).await;
+    assert_eq!(closed, None, "dropped while sending requests");
+    assert!(checks > 6, "{checks} line checks went unanswered");
+    running.stop().await;
+}
+
+/// Tier 3 (mh3-rs/server#93): a console that sends nothing is dropped once the silence has passed, and not before,
+/// and its place in the world goes with it.
+#[tokio::test]
+async fn a_silent_console_is_dropped_after_the_silence_only() {
+    // 2 s of silence: `a` waits through `b`'s login, which takes a few hundred ms.
+    let (config, _db) = quick_line_checks(2000);
+    let running = server::start(&config).await.unwrap();
+    let mut a = enter_world(&running).await;
+    let mut b = enter_world(&running).await;
+    // `a`'s last frame: the clock of its silence starts here at the latest.
+    let silent_since = std::time::Instant::now();
+    for (c, seq) in [(&mut a, 10), (&mut b, 10)] {
+        send(
+            c,
+            seq,
+            ReqLayerDown {
+                layer: 2,
+                info: PatData::new(),
+            },
+        )
+        .await;
+        expect::<AnsLayerDown>(c).await;
+    }
+    let users = |users: Vec<PatData>| {
+        users
+            .iter()
+            .filter(|u| matches!(u.get(0x07), Some(Item::Binary(_))))
+            .count()
+    };
+    send(&mut b, 11, ReqLayerUserList { fields: vec![] }).await;
+    let before = users(expect::<AnsLayerUserList>(&mut b).await.users);
+    assert_eq!(before, 2, "both are in the world first");
+    // `a` says nothing and answers nothing; `b` answers its line checks. Only `a` goes, at the first tick after the
+    // silence.
+    let mut closed = None;
+    while closed.is_none() && silent_since.elapsed() < Duration::from_secs(6) {
+        let (gone, _) = live_for(&mut a, 20, false, false).await;
+        closed = gone.map(|_| silent_since.elapsed());
+        let (b_gone, _) = live_for(&mut b, 20, true, false).await;
+        assert_eq!(b_gone, None, "the answering console stays");
+    }
+    let closed = closed.expect("the silent console was never dropped");
+    assert!(
+        closed >= Duration::from_millis(2000),
+        "dropped after {closed:?}, before the silence"
+    );
+    assert!(
+        closed < Duration::from_millis(5000),
+        "dropped after {closed:?}"
+    );
+    // Its place goes with the connection, a moment after the socket closes.
+    let mut after = 2;
+    for _ in 0..50 {
+        send(&mut b, 12, ReqLayerUserList { fields: vec![] }).await;
+        after = users(expect::<AnsLayerUserList>(&mut b).await.users);
+        if after == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(after, 1, "its place went with the connection");
+    running.stop().await;
+}
+
+/// Tier 3: a hunter in upgraded armour (byte 1 of a record is its level, not a decoration count) has the write
+/// stored, and others see it (mh3-rs/server#90: the first outside player's every write was refused as "7 decorations").
+#[tokio::test]
+async fn upgraded_armour_is_stored_and_seen() {
+    let (config, _db) = config();
+    let running = server::start(&config).await.unwrap();
+    let mut a = enter_world(&running).await;
+    let mut b = enter_world(&running).await;
+    // The helmet's record starts at 0x34: its byte 1 is at 0x35. Level 8, stored as 7.
+    send(
+        &mut a,
+        10,
+        ReqUserBinarySet {
+            offset: 0x35,
+            data: vec![7].into(),
+        },
+    )
+    .await;
+    expect::<AnsUserBinarySet>(&mut a).await;
+    for (c, seq) in [(&mut a, 11), (&mut b, 10)] {
+        send(
+            c,
+            seq,
+            ReqLayerDown {
+                layer: 2,
+                info: PatData::new(),
+            },
+        )
+        .await;
+        expect::<AnsLayerDown>(c).await;
+    }
+    send(&mut b, 11, ReqLayerUserList { fields: vec![] }).await;
+    let users = expect::<AnsLayerUserList>(&mut b).await.users;
+    let levels: Vec<u8> = users
+        .iter()
+        .filter_map(|u| match u.get(0x07) {
+            Some(Item::Binary(block)) => block.get(0x35).copied(),
+            _ => None,
+        })
+        .collect();
+    assert!(levels.contains(&7), "{levels:?}");
+    running.stop().await;
+}
+
 /// Tier 3: profile writes are validated; an invalid one is refused and others keep seeing the previous block.
 #[tokio::test]
 async fn invalid_profiles_are_refused() {
@@ -3045,12 +3229,59 @@ async fn content_downloads() {
         expect::<AnsBinaryFoot>(&mut c).await;
         assert_eq!(bytes.len() as u32, head.size);
     }
-    // A type the server doesn't know drops the connection.
-    send(&mut c, 5, ReqBinaryHead { kind: 0x7f }).await;
+    // A type no language has drops the connection.
+    send(&mut c, 5, ReqBinaryHead { kind: 0 }).await;
     assert!(matches!(
         c.recv(Duration::from_secs(5)).await.unwrap(),
         Received::Closed
     ));
+    running.stop().await;
+}
+
+/// Tier 3: a console in French, German, Italian or Spanish (types `language × 15 + n`, to 0x4b), or asking past them,
+/// is served the English binary of its type, whole, so it can play (mh3-rs/server#94: a Spanish console was dropped
+/// at FMP on type 0x41).
+#[tokio::test]
+async fn other_languages_get_the_english_binaries() {
+    let (config, _db) = config();
+    let running = server::start(&config).await.unwrap();
+    let mut c = enter_world(&running).await;
+    // The whole download of a type: its version and its bytes.
+    async fn download(c: &mut Console, kind: u8) -> (u32, Vec<u8>) {
+        send(c, 1, ReqBinaryVersion { kind }).await;
+        let version = expect::<AnsBinaryVersion>(c).await.version;
+        send(c, 2, ReqBinaryHead { kind }).await;
+        let head = expect::<AnsBinaryHead>(c).await;
+        assert_eq!(head.version, version, "type {kind:#x}");
+        send(
+            c,
+            3,
+            ReqBinaryData {
+                kind,
+                version,
+                offset: 0,
+                size: head.size,
+            },
+        )
+        .await;
+        let data = expect::<AnsBinaryData>(c).await;
+        assert_eq!(data.chunk.len() as u32, head.size, "type {kind:#x}");
+        (version, data.chunk.to_vec())
+    }
+    // Spanish's binary 5 (the one the first outside player was dropped on), French's first, a Spanish quest, German's
+    // trading post, and a type past the Spanish ones.
+    for (kind, english) in [
+        (0x41, 0x05),
+        (0x10, 0x01),
+        (0x4b, 0x0f),
+        (0x22, 0x04),
+        (0x50, 0x05),
+    ] {
+        let asked = download(&mut c, kind).await;
+        let expected = download(&mut c, english).await;
+        assert!(!expected.1.is_empty(), "type {english:#x} is empty");
+        assert_eq!(asked, expected, "type {kind:#x} against {english:#x}");
+    }
     running.stop().await;
 }
 
