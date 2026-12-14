@@ -31,16 +31,26 @@ const SWORD_AND_SHIELD: u8 = 8;
 const BOWGUN_FRAME: u8 = 11;
 const BOWGUN_BARREL: u8 = 12;
 const BOWGUN_STOCK: u8 = 13;
+/// The last gun level of a bowgun frame or barrel (`gun_frame_level_cap_get`, `lb_gun_upgrade_price_tbl`'s 7 entries), and the
+/// most decoration slots of a talisman (`equip_record_validate_deco`).
+const MAX_GUN_LEVEL: u8 = 6;
+const MAX_TALISMAN_SLOTS: u8 = 3;
 /// What each slot holds, after the weapon and the two bowgun parts.
 const ARMOUR: [u8; 5] = [HELMET, CHEST, WAIST, ARMS, LEGS];
 
-/// An equipment slot (`_EQUIP`, 12 bytes).
+/// An equipment slot (`_EQUIP`, 12 bytes). What byte 1 and the 16 bits at +4 mean depends on `kind` (the game's code,
+/// mhtri-decomp: `Pl/plw.h` calls them `deco_count` and `deco_level`, which is only true of a talisman):
+/// - `level_or_slots`: an armour piece's upgrade level minus one (`equip_armor_level_up`), a bowgun frame's gun level
+///   (0–6), a talisman's number of decoration slots (0–3); 0 on a blade and on a bowgun part.
+/// - `colour_or_points`: an armour piece's or a weapon's dye colour (RGB565), a talisman's skill points.
+///
+/// The game's own sanitiser (`applyNetUserProfile`) bounds byte 1 on the talisman alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Slot {
     pub kind: u8,
-    pub deco_count: u8,
+    pub level_or_slots: u8,
     pub item: u16,
-    pub deco_level: u16,
+    pub colour_or_points: u16,
     pub skills: [u16; 3],
 }
 
@@ -138,9 +148,9 @@ impl Profile {
         for slot in &mut equipment {
             *slot = Slot {
                 kind: b.get_u8(),
-                deco_count: b.get_u8(),
+                level_or_slots: b.get_u8(),
                 item: b.get_u16(),
-                deco_level: b.get_u16(),
+                colour_or_points: b.get_u16(),
                 skills: [b.get_u16(), b.get_u16(), b.get_u16()],
             };
         }
@@ -242,7 +252,7 @@ impl Profile {
         let [weapon, barrel, stock, armour @ .., talisman] = &self.equipment;
         ensure!(
             matches!(weapon.kind, 7..=11 | 14 | 15) && known(weapon),
-            "weapon: kind {}, item {}",
+            "slot 0: weapon: kind {}, item {}",
             weapon.kind,
             weapon.item
         );
@@ -258,11 +268,12 @@ impl Profile {
             weapon.kind
         );
         if weapon.kind == BOWGUN_FRAME {
-            for (part, kind) in [(barrel, BOWGUN_BARREL), (stock, BOWGUN_STOCK)] {
+            for (index, part, kind) in [(1, barrel, BOWGUN_BARREL), (2, stock, BOWGUN_STOCK)] {
                 ensure!(
                     part.kind == kind && known(part),
-                    "bowgun part: kind {}",
-                    part.kind
+                    "slot {index}: bowgun part of kind {kind}: kind {}, item {}",
+                    part.kind,
+                    part.item
                 );
             }
         } else {
@@ -271,30 +282,43 @@ impl Profile {
                 "bowgun parts without a bowgun"
             );
         }
-        for (slot, kind) in armour.iter().zip(ARMOUR) {
+        for (index, (slot, kind)) in (3..).zip(armour.iter().zip(ARMOUR)) {
             // Item 0: nothing worn there.
             ensure!(
                 slot.kind == kind && known(slot),
-                "armour slot of kind {kind}: kind {}, item {}",
+                "slot {index}: armour of kind {kind}: kind {}, item {}",
                 slot.kind,
                 slot.item
             );
         }
-        for slot in [weapon, barrel, stock].into_iter().chain(armour) {
-            ensure!(slot.deco_count <= 3, "{} decorations", slot.deco_count);
+        // Byte 1 is bounded only where the game's code proves a range: the gun level of a bowgun frame and of its barrel
+        // (`equip_gun_level_bonus_get` sums that many entries of a 7-entry row, so more reads past it), a talisman's
+        // slots (the game's sanitiser checks that one). An armour piece's level is capped by a table the game loads
+        // from the disc at run time, and a blade's or a stock's is 0 by inference: a guess would refuse real players
+        // (the user, 2026-12-09, after the first outside player's armour at level 8 was refused as "7 decorations").
+        for (index, part) in [(0, weapon), (1, barrel)] {
+            ensure!(
+                !matches!(part.kind, BOWGUN_FRAME | BOWGUN_BARREL)
+                    || part.level_or_slots <= MAX_GUN_LEVEL,
+                "slot {index} (kind {}): gun level {}",
+                part.kind,
+                part.level_or_slots
+            );
         }
         ensure!(
-            talisman.kind == TALISMAN && known(talisman) && talisman.deco_count <= 3,
-            "talisman: kind {}, item {}, {} slots",
+            talisman.kind == TALISMAN
+                && known(talisman)
+                && talisman.level_or_slots <= MAX_TALISMAN_SLOTS,
+            "slot 8 (kind {}): item {}, {} slots",
             talisman.kind,
             talisman.item,
-            talisman.deco_count
+            talisman.level_or_slots
         );
         // The game's check of a talisman's skills: the two from its slot count on (0xCE skills).
         for skill in talisman
             .skills
             .iter()
-            .skip(talisman.deco_count.into())
+            .skip(talisman.level_or_slots.into())
             .take(2)
         {
             ensure!(*skill < 0xce, "talisman skill {skill}");
@@ -328,9 +352,9 @@ impl Profile {
         b.put_u32(self.inner_colour);
         for slot in &self.equipment {
             b.put_u8(slot.kind);
-            b.put_u8(slot.deco_count);
+            b.put_u8(slot.level_or_slots);
             b.put_u16(slot.item);
-            b.put_u16(slot.deco_level);
+            b.put_u16(slot.colour_or_points);
             for skill in slot.skills {
                 b.put_u16(skill);
             }
@@ -458,5 +482,87 @@ mod tests {
             }
         }
         assert!(writes > 0, "no profile writes in {corpus}");
+    }
+
+    /// The block of a hunter with `Profile::default()`'s look and the given slot written over its record. Slot
+    /// offsets: the weapon at 0x10, the bowgun parts at 0x1c and 0x28, the armour from 0x34, the talisman at 0x70.
+    fn with_slot(index: usize, slot: [u8; 4]) -> Result<Profile> {
+        Profile::default().write(0x10 + index * 12, &slot)
+    }
+
+    /// Byte 1 of an armour record is its upgrade level, which the game doesn't bound (mh3-rs/server#90: the first
+    /// outside player's armour at level 8, a 7, was refused as "7 decorations", on every write).
+    #[test]
+    fn upgraded_armour_is_accepted() {
+        let default = Profile::default();
+        for (index, kind) in (3..8).zip(ARMOUR) {
+            for level in [7, 255] {
+                let mut block = default.bytes().to_vec();
+                block[0x10 + index * 12 + 1] = level;
+                let profile = Profile::parse(block[..].try_into().unwrap()).unwrap();
+                assert_eq!(profile.equipment[index].kind, kind);
+                assert_eq!(profile.equipment[index].level_or_slots, level);
+            }
+        }
+    }
+
+    #[test]
+    fn a_blade_keeps_whatever_byte_it_has() {
+        // Sword and shield, item 1, byte 1 = 5: not in the game's sanitiser, so not in ours.
+        let profile = Profile::default()
+            .write(0x10, &[SWORD_AND_SHIELD, 5, 0, 1])
+            .unwrap();
+        assert_eq!(profile.equipment[0].level_or_slots, 5);
+    }
+
+    #[test]
+    fn a_bowgun_frames_level_is_at_most_six() {
+        let mut block = [0; SIZE];
+        block.copy_from_slice(&Profile::default().bytes());
+        block[5] = 5;
+        block[0x1c..0x20].copy_from_slice(&[BOWGUN_BARREL, 0, 0, 2]);
+        block[0x28..0x2c].copy_from_slice(&[BOWGUN_STOCK, 0, 0, 4]);
+        for level in [0, 6] {
+            block[0x10..0x14].copy_from_slice(&[BOWGUN_FRAME, level, 0, 3]);
+            assert!(Profile::parse(&block).is_ok(), "gun level {level}");
+        }
+        block[0x10..0x14].copy_from_slice(&[BOWGUN_FRAME, 7, 0, 3]);
+        let error = Profile::parse(&block).unwrap_err().to_string();
+        assert_eq!(error, "slot 0 (kind 11): gun level 7");
+        // The barrel's byte 1 is a gun level too: the game loops over it.
+        block[0x10..0x14].copy_from_slice(&[BOWGUN_FRAME, 6, 0, 3]);
+        for (level, ok) in [(6, true), (7, false), (255, false)] {
+            block[0x1c..0x20].copy_from_slice(&[BOWGUN_BARREL, level, 0, 2]);
+            assert_eq!(Profile::parse(&block).is_ok(), ok, "barrel level {level}");
+        }
+        let error = Profile::parse(&block).unwrap_err().to_string();
+        assert_eq!(error, "slot 1 (kind 12): gun level 255");
+    }
+
+    #[test]
+    fn a_talismans_slots_are_at_most_three() {
+        let at = 0x10 + 8 * 12;
+        let mut block = Profile::default().bytes().to_vec();
+        for slots in 0..=3 {
+            block[at + 1] = slots;
+            assert!(
+                Profile::parse(block[..].try_into().unwrap()).is_ok(),
+                "{slots} slots"
+            );
+        }
+        block[at + 1] = 4;
+        let error = Profile::parse(block[..].try_into().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "slot 8 (kind 6): item 0, 4 slots");
+    }
+
+    #[test]
+    fn a_refusal_names_its_slot() {
+        // A chest piece (kind 1) in the helmet slot (3), a barrel's slot (1) holding a stock, a bad weapon.
+        let error = with_slot(3, [CHEST, 0, 0, 1]).unwrap_err().to_string();
+        assert_eq!(error, "slot 3: armour of kind 5: kind 1, item 1");
+        let error = with_slot(0, [CHEST, 0, 0, 1]).unwrap_err().to_string();
+        assert!(error.starts_with("slot 0: weapon"), "{error}");
     }
 }

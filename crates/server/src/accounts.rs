@@ -469,18 +469,18 @@ pub async fn save_profile(db: &SqlitePool, hunter: i64, p: &Profile) -> Result<(
     for (slot, e) in (0u8..).zip(&p.equipment) {
         let [skill_1, skill_2, skill_3] = e.skills;
         sqlx::query!(
-            r#"INSERT INTO hunter_equipment (hunter_id, slot, kind, item, deco_count, deco_level, skill_1, skill_2,
+            r#"INSERT INTO hunter_equipment (hunter_id, slot, kind, item, level_or_slots, colour_or_points, skill_1, skill_2,
                    skill_3)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                ON CONFLICT (hunter_id, slot) DO UPDATE SET kind = excluded.kind, item = excluded.item,
-                   deco_count = excluded.deco_count, deco_level = excluded.deco_level, skill_1 = excluded.skill_1,
+                   level_or_slots = excluded.level_or_slots, colour_or_points = excluded.colour_or_points, skill_1 = excluded.skill_1,
                    skill_2 = excluded.skill_2, skill_3 = excluded.skill_3"#,
             hunter,
             slot,
             e.kind,
             e.item,
-            e.deco_count,
-            e.deco_level,
+            e.level_or_slots,
+            e.colour_or_points,
             skill_1,
             skill_2,
             skill_3

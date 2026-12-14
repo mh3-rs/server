@@ -27,8 +27,11 @@ pub struct Fmp {
     mailbox: Mailbox,
     /// The session and the ticket it came with (it goes back under the same one: FMP issues none).
     login: Option<(Session, String)>,
-    /// Content being downloaded, by type: every chunk of a download comes from the same bytes.
+    /// Content being downloaded, by the English type it is served as (`english_binary`: at most 15 keys, whatever the
+    /// console asks): every chunk of a download comes from the same bytes.
     downloads: HashMap<u8, Binary>,
+    /// A type past the last language's was asked and logged on this connection: once is enough, a console can repeat it.
+    warned_binary: bool,
     /// The players found by the last layer search (`LayerUserListHead`), read by `LayerUserListData`.
     search: Vec<String>,
     /// The version constant the console reported at login (ConnectionData item 3: 4 on PAL, 3 on US), which starts
@@ -90,6 +93,7 @@ impl Fmp {
             mailbox,
             login: None,
             downloads: HashMap::new(),
+            warned_binary: false,
             search: Vec::new(),
             version: 0,
             limits: Box::new(Limits {
@@ -235,23 +239,28 @@ impl Fmp {
             }
             ReqBinaryVersion::ID => {
                 let r = ReqBinaryVersion::decode(p)?;
+                self.warn_unexpected_binary(r.kind);
                 let version = binary(shared, r.kind)?.version;
                 reply(seq, &AnsBinaryVersion { kind: 0, version })
             }
             ReqBinaryHead::ID => {
                 let r = ReqBinaryHead::decode(p)?;
+                self.warn_unexpected_binary(r.kind);
                 let binary = binary(shared, r.kind)?;
                 let head = AnsBinaryHead {
                     version: binary.version,
                     size: binary.bytes.len() as u32,
                 };
-                self.downloads.insert(r.kind, binary);
+                self.downloads
+                    .insert(english_binary(r.kind).unwrap_or_default(), binary);
                 reply(seq, &head)
             }
             ReqBinaryData::ID => {
                 // The version the console names is the one `AnsBinaryHead` gave: the download's.
                 let r = ReqBinaryData::decode(p)?;
-                let binary = match self.downloads.get(&r.kind) {
+                self.warn_unexpected_binary(r.kind);
+                let key = english_binary(r.kind).unwrap_or_default();
+                let binary = match self.downloads.get(&key) {
                     Some(b) => b.clone(),
                     None => binary(shared, r.kind)?,
                 };
@@ -271,7 +280,8 @@ impl Fmp {
             }
             ReqBinaryFoot::ID => {
                 let r = ReqBinaryFoot::decode(p)?;
-                self.downloads.remove(&r.kind);
+                self.downloads
+                    .remove(&english_binary(r.kind).unwrap_or_default());
                 reply(seq, &AnsBinaryFoot {})
             }
             ReqUserSearchInfoMine::ID => {
@@ -1419,6 +1429,16 @@ impl Fmp {
         }
     }
 
+    /// Logs, once per connection, a binary type nobody expected (past the Spanish ones: served in English anyway).
+    fn warn_unexpected_binary(&mut self, kind: u8) {
+        if kind > LAST_KNOWN_BINARY && !std::mem::replace(&mut self.warned_binary, true) {
+            warn!(
+                kind,
+                "content type past the last language's, served in English"
+            );
+        }
+    }
+
     /// The console leaves for its next connection: the session waits under its ticket.
     pub fn leave(&mut self, shared: &Shared) {
         if let Some((session, ticket)) = self.login.take() {
@@ -1913,8 +1933,23 @@ fn location(shared: &Shared, session: &Session) -> Result<(u32, Option<u16>, Opt
     Ok((place.server, place.gate(), place.city()))
 }
 
-/// Content binary `kind`, built now.
+/// The binary types a language has: the game asks for `language × 15 + n`, English first (`0x01`–`0x0f`), then French,
+/// German, Italian and Spanish, which end at `0x4b` (MH3SP's `PAT_BINARIES`).
+const BINARIES_PER_LANGUAGE: u8 = 15;
+const LAST_KNOWN_BINARY: u8 = 0x4b;
+
+/// The English type that stands in for `kind`, in any language: every language is served the English binaries until
+/// each has its own texts (mh3-rs/server#52). `None` for type 0, which no language has.
+fn english_binary(kind: u8) -> Option<u8> {
+    kind.checked_sub(1).map(|n| n % BINARIES_PER_LANGUAGE + 1)
+}
+
+/// Content binary `kind`, built now. A console in French, German, Italian or Spanish gets the English binary of its
+/// type (the user, 2026-12-09: refuse nobody); a type past the Spanish ones is served too (and logged once per
+/// connection, `Fmp::warn_unexpected_binary`).
 fn binary(shared: &Shared, kind: u8) -> Result<Binary, Fault> {
+    let english = english_binary(kind)
+        .ok_or_else(|| Fault::Client(anyhow!("content type {kind:#x} unknown")))?;
     let ctx = content::Context {
         dir: &shared.config.content_dir,
         started: shared.started,
@@ -1922,7 +1957,7 @@ fn binary(shared: &Shared, kind: u8) -> Result<Binary, Fault> {
         language: Language::default(),
         guildmaster: &shared.config.guildmaster,
     };
-    content::binary(kind, &ctx)
+    content::binary(english, &ctx)
         .map_err(Fault::Server)?
         .ok_or_else(|| Fault::Client(anyhow!("content type {kind:#x} unknown")))
 }
@@ -2467,5 +2502,25 @@ mod tests {
         bucket.last -= std::time::Duration::from_secs(60);
         assert!((0..3).all(|_| bucket.take()));
         assert!(!bucket.take());
+    }
+
+    #[test]
+    fn every_language_maps_to_the_english_type() {
+        // (asked, English) at the edges of each language's range.
+        for (kind, english) in [
+            (0x01, 0x01),
+            (0x0f, 0x0f),
+            (0x10, 0x01),
+            (0x1e, 0x0f),
+            (0x1f, 0x01),
+            (0x3d, 0x01),
+            (0x41, 0x05),
+            (0x4b, 0x0f),
+            (0x4c, 0x01),
+            (0xff, 0x0f),
+        ] {
+            assert_eq!(english_binary(kind), Some(english), "type {kind:#x}");
+        }
+        assert_eq!(english_binary(0), None);
     }
 }

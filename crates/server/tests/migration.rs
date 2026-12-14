@@ -98,16 +98,20 @@ const SNAPSHOTS: [&str; 9] = [
     "SELECT group_concat(hex(public_id) || hex(support_code_hmac) || region || coalesce(device_id, '-'), '|') FROM consoles",
     "SELECT group_concat(hex(public_id) || console_id || '/' || slot || capcom_id || hex(name), '|') FROM hunters",
     "SELECT group_concat(hunter_id || '/' || hr || '/' || weapon_type || '/' || gender || hex(comment), '|') FROM hunter_profiles",
-    "SELECT group_concat(hunter_id || '/' || slot || '/' || kind || '/' || item || '/' || deco_count, '|') FROM hunter_equipment",
+    "SELECT group_concat(hunter_id || '/' || slot || '/' || kind || '/' || item || '/' || {LEVEL}, '|') FROM hunter_equipment",
     "SELECT group_concat(hunter_a || '-' || hunter_b, '|') FROM friends",
     "SELECT group_concat(coalesce(from_hunter, '-') || '>' || to_hunter || hex(text) || friend_request || sent, '|') FROM messages",
     "SELECT group_concat(blocker || '-' || blocked, '|') FROM blacklist",
     "SELECT group_concat(id || kind || language || value, '|') FROM terms",
 ];
 
-async fn snapshots(pool: &SqlitePool) -> Vec<Option<String>> {
+/// The snapshots, with `level` the name of the equipment column that holds byte 1 of a record: `deco_count` as
+/// the published server named it, `level_or_slots` once 0003 renamed it (the values are the same).
+async fn snapshots(pool: &SqlitePool, level: &str) -> Vec<Option<String>> {
     let mut all = Vec::new();
     for sql in SNAPSHOTS {
+        // Our own constants, with a column name of the test's own.
+        let sql = sqlx::AssertSqlSafe(sql.replace("{LEVEL}", level));
         all.push(sqlx::query_scalar(sql).fetch_one(pool).await.unwrap());
     }
     all
@@ -124,7 +128,7 @@ async fn user_tables(pool: &SqlitePool) -> Vec<String> {
 }
 
 /// 0002 keeps every console, hunter, friend, message, block and ban, drops the API's users, and leaves a table of rules
-/// in its final shape.
+/// in its final shape; 0003 renames the equipment's two columns and keeps their values and bounds.
 #[tokio::test]
 async fn a_published_database_is_upgraded_in_place() {
     let dir = tempfile::tempdir().unwrap();
@@ -135,13 +139,17 @@ async fn a_published_database_is_upgraded_in_place() {
         user_tables(&pool).await,
         ["roles", "tokens", "usages", "users"]
     );
-    let before = snapshots(&pool).await;
+    let before = snapshots(&pool, "deco_count").await;
     assert!(before.iter().all(Option::is_some), "a row in every table");
     pool.close().await;
 
     // The next release's own open: it runs the migrations the database lacks, 0002 only.
     let pool = server::database::open(&url).await.unwrap();
-    assert_eq!(snapshots(&pool).await, before, "the game's rows");
+    assert_eq!(
+        snapshots(&pool, "level_or_slots").await,
+        before,
+        "the game's rows"
+    );
     assert_eq!(user_tables(&pool).await, Vec::<String>::new());
     let rules: Vec<Rule> = sqlx::query_as(
         "SELECT id, kind_id, console_id, device_id, created_by, revoked_at IS NOT NULL FROM access_rules ORDER BY id",
@@ -168,6 +176,36 @@ async fn a_published_database_is_upgraded_in_place() {
         .await
         .unwrap();
     assert!(broken.is_empty(), "{broken:?}");
+
+    // 0003: the equipment's columns have their new names, and their bounds went with them (the rename rewrote the
+    // CHECK constraints): a byte is at most 255 and a 16-bit field at most 65535.
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info('hunter_equipment') WHERE name IN ('deco_count', 'deco_level',
+         'level_or_slots', 'colour_or_points') ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(columns, ["colour_or_points", "level_or_slots"]);
+    let equip = |level: u32, colour: u32| {
+        sqlx::query(
+            "INSERT INTO hunter_equipment (hunter_id, slot, kind, item, level_or_slots, colour_or_points, skill_1,
+             skill_2, skill_3) VALUES (1, 1, 1, 1, ?1, ?2, 0, 0, 0)",
+        )
+        .bind(level)
+        .bind(colour)
+        .execute(&pool)
+    };
+    assert!(equip(256, 0).await.is_err(), "level_or_slots past a byte");
+    assert!(
+        equip(0, 65536).await.is_err(),
+        "colour_or_points past 16 bits"
+    );
+    equip(255, 65535).await.unwrap();
+    sqlx::query("DELETE FROM hunter_equipment WHERE slot = 1")
+        .execute(&pool)
+        .await
+        .unwrap();
 
     // The final shape: an op on a hunter and an allow on a Wii, each by a hunter; a rule with no target is refused.
     let grant = |sql: &'static str| sqlx::query(sql).execute(&pool);
@@ -196,5 +234,5 @@ async fn a_published_database_is_upgraded_in_place() {
 
     // Upgraded once: the next start finds nothing to do.
     let pool = server::database::open(&url).await.unwrap();
-    assert_eq!(snapshots(&pool).await, before);
+    assert_eq!(snapshots(&pool, "level_or_slots").await, before);
 }

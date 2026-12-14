@@ -17,7 +17,7 @@ use openssl::ssl::{Ssl, SslContext};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
-use tokio::time::{Instant, interval_at};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_openssl::SslStream;
 use tokio_util::codec::{Encoder, Framed};
 use tokio_util::sync::CancellationToken;
@@ -36,13 +36,12 @@ const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// (error 11613). Bisected on Dolphin (2026-10-08): fails at 0 and 20 ms, works from 45 ms; 250 ms leaves a
 /// margin for a real Wii. Over TLS (OPN) the handshake already takes that long (0 ms worked); MH3SP waits 1.5 s.
 const PAUSE: Duration = Duration::from_millis(250);
-/// A line check is sent this often; one left unanswered until the next drops the connection. (The console gives
-/// up after 90 s without one.)
-const LINE_CHECK_EVERY: Duration = Duration::from_secs(30);
-/// How long a write may wait for a console that stopped reading before the connection is dropped: as long as an
-/// unanswered line check (the review's limits, confirmed). Without it the console's task froze on a full socket and
-/// stayed as a ghost.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a write may wait for a console that stopped reading before the connection is dropped: as long as a console
+/// may stay silent (`Config::line_check_silence`; the review's limits, confirmed). Without it the console's task froze
+/// on a full socket and stayed as a ghost.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+// Said in its comment: a write waits as long as a console may stay silent.
+const _: () = assert!(WRITE_TIMEOUT.as_secs() >= crate::config::LINE_CHECK_SILENCE.as_secs());
 /// A connection the console is about to close (it sent `ReqShut`, or got a refusal's text): no more line checks or
 /// mail, its `ReqShut` still answered, any other packet closes it, and so does this delay (the user, 2026-10-11: a
 /// socket that should close is kept from normal commands). A console closes within 0.1 s (lab, 2026-10-11).
@@ -306,8 +305,16 @@ async fn serve_frames(
         return Ok(());
     }
 
-    let mut line_check = interval_at(Instant::now() + LINE_CHECK_EVERY, LINE_CHECK_EVERY);
-    let mut answered = true;
+    // A line check goes out every `every`; a console is dropped once it has sent nothing at all, an answer to one or
+    // any other frame, for `silence` (`config::LINE_CHECK_EVERY`: the console's own timeout counts any byte).
+    let (every, silence) = (
+        shared.config.line_check_every,
+        shared.config.line_check_silence,
+    );
+    let mut line_check = interval_at(Instant::now() + every, every);
+    // After a slow send, one tick and not a burst of the ticks missed: each one would find the console quiet.
+    line_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_received = Instant::now();
     let mut closing: Option<Instant> = None;
     loop {
         let out = tokio::select! {
@@ -322,16 +329,19 @@ async fn serve_frames(
             }
             Some(frame) = mail.recv(), if closing.is_none() => vec![frame],
             _ = line_check.tick(), if closing.is_none() => {
-                if !answered {
-                    info!("line check unanswered, disconnecting");
+                let quiet = last_received.elapsed();
+                if quiet >= silence {
+                    info!(silent_secs = quiet.as_secs(), "nothing received, disconnecting");
                     return Ok(());
                 }
-                answered = false;
                 vec![frame(0, &ReqLineCheck {})?]
             }
             received = framed.next() => {
                 let mut req = match received {
-                    Some(Ok(req)) => req,
+                    Some(Ok(req)) => {
+                        last_received = Instant::now();
+                        req
+                    }
                     Some(Err(e)) => {
                         debug!(error = %e, "connection lost");
                         return Ok(());
@@ -365,7 +375,6 @@ async fn serve_frames(
                 match req.id {
                     AnsLineCheck::ID => {
                         AnsLineCheck::decode(&req.payload)?;
-                        answered = true;
                         continue;
                     }
                     ReqShut::ID => {

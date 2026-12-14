@@ -188,7 +188,7 @@ routers name their entrypoints (a router without one also listens on `web`).
 Each console is held to what the game itself does, with room (the values are provisional): 16 connections per IP
 address and 2000 in all; 5 new consoles an hour per address, and LMP only from an address that passed OPN; game
 traffic relayed to others 20 messages a second, chat a line a second, quest joins one a second; 32 NAT negotiations
-per address; a console that stops reading for 30 s is dropped. Loopback is exempt from the per-address limits.
+per address; a console that stops reading for 60 s, or sends nothing for 60 s, is dropped. Loopback is exempt from the per-address limits.
 `GET /metrics` counts what they refused (`limited`): if it grows with ordinary play, a limit is too tight (players
 behind one carrier-grade NAT share an address).
 
