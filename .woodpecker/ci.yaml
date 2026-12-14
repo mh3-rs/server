@@ -9,7 +9,7 @@ when:
       exclude: prod
     # Nothing built or tested changed: docs, repo housekeeping. (`corpus/` is tested: it stays in.)
     path:
-      exclude: ["**/*.md", ".claude/**", "LICENSE", ".gitignore", "cliff.toml"]
+      exclude: ["**/*.md", ".claude/**", "LICENSE", ".gitignore", "cliff.toml", "scripts/release.sh"]
     evaluate: 'not (trim(CI_COMMIT_MESSAGE) matches "^[0-9]+[.][0-9]+[.][0-9]+$")'
   # The version tags, whatever changed: Woodpecker can't reuse a commit's earlier run, and release.yaml waits on it.
   - event: tag
