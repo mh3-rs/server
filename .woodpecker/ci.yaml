@@ -26,6 +26,11 @@ steps:
       - scripts/ci.sh audit
   - name: lint
     image: git.pband.ch/pascal/ci:0.1.0
+    # The compiler cache and the downloaded crates, shared by every Rust repo on this agent
+    # (volumes of CI's own Docker; the repo is trusted for volumes in Woodpecker).
+    volumes:
+      - ci-sccache:/sccache
+      - ci-cargo-registry:/usr/local/cargo/registry
     depends_on: [audit]
     environment:
       # Separate from the developer's target/ when the local runner mounts the working tree.
@@ -34,6 +39,11 @@ steps:
       - scripts/ci.sh lint
   - name: test
     image: git.pband.ch/pascal/ci:0.1.0
+    # The compiler cache and the downloaded crates, shared by every Rust repo on this agent
+    # (volumes of CI's own Docker; the repo is trusted for volumes in Woodpecker).
+    volumes:
+      - ci-sccache:/sccache
+      - ci-cargo-registry:/usr/local/cargo/registry
     depends_on: [lint]
     environment:
       CARGO_TARGET_DIR: target/ci
